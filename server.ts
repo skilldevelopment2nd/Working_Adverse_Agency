@@ -249,7 +249,7 @@ interface MemoryStore {
 
 const memoryStore: MemoryStore = {
   settings: {
-    rate: '140',
+    rate: '142',
     sheet_id: SHEET_ID || '',
     admin_pin: '01726912624',
     viewer_pin: '01893231534'
@@ -778,10 +778,11 @@ export function parseMoney(val: any): number {
 // Taka rule (2026-11-02): Taka is ALWAYS Budget x Rate — never the stored
 // Taka column sum — so one wrong stored Taka (e.g. SL 11228) can never
 // corrupt any total again, in Today Created, All Campaign, Page Summary,
-// Agency Calculation or Payment. Row Rate falls back to 140 (the default).
+// Agency Calculation or Payment. Row Rate falls back to the month default
+// (140 before Dec 2026, 142 from Dec 2026 — user rule 2026-11-30).
 export function takaOfRow(r: any): number {
   const b = Number(r['Budget']) || 0;
-  const rt = Number(r['Rate']) || 140;
+  const rt = Number(r['Rate']) || defaultRateForMonth(r['Month'] || r.month, r['Year'] || r.year);
   return Math.round(b * rt * 100) / 100;
 }
 
@@ -4969,7 +4970,7 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
         const paid = Math.round(monthlyPayments.reduce((s, r) => s + extractPaidAmount(r), 0) * 100) / 100;
         const campaigns = (await campaignRows(mn, yr)).filter(isValidCampaignRow);
         const budget = Math.round(campaigns.reduce((s, r) => s + extractBudgetAmount(r), 0) * 100) / 100;
-        const rate = await getRate();
+        const rate = defaultRateForMonth(mn, yr);
         const totalBill = Math.round(campaigns.reduce((sum, r) => sum + takaOfRow(r), 0) * 100) / 100;
         const totalDue = Math.round((totalBill - paid) * 100) / 100;
         return {
@@ -5376,7 +5377,7 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
       let safeRate = parseFloat(String(d.rate ?? d.Rate ?? '').replace(/[^0-9.]/g, ''));
       if (isNaN(safeRate) || safeRate <= 0) {
         const prevRate = parseFloat(String(r?.Rate || r?.rate || '').replace(/[^0-9.]/g, ''));
-        safeRate = (!isNaN(prevRate) && prevRate > 0) ? prevRate : (isYymmSlMonth(targetMonth, targetYear) ? 142 : (parseFloat(String(memoryStore.settings.rate || '140').replace(/[^0-9.]/g, '')) || 140));
+        safeRate = (!isNaN(prevRate) && prevRate > 0) ? prevRate : defaultRateForMonth(targetMonth, targetYear);
       }
 
       // Guaranteed atomic Taka calculation
@@ -6222,17 +6223,14 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
       const campaigns = (await campaignRows(mn, yr)).filter(isValidCampaignRow);
       const totalCampaign = campaigns.length;
       const totalBudget = Math.round(campaigns.reduce((s, r) => s + extractBudgetAmount(r), 0) * 100) / 100;
-      const rate = await getRate();
-      // 2026-10-28 (user rule): Agency Calculation takes ALL its financial
-      // totals from the Payment calculation, never from the Taka column
-      // sum. Payment's Total Bill = Total Budget x Rate, so this is the
-      // same formula here. Before this, Agency summed the Taka column
-      // while Payment used Budget x Rate, so a single wrong Taka value
-      // (e.g. SL 10564: $35 budget with 9800 Taka) made the two tabs
-      // differ by exactly that error. With one shared formula the two
-      // tabs can no longer diverge. Per-row Taka values in campaignRows
-      // below are still the sheet's own values (for reference only).
-      const totalTaka = Math.round((totalBudget * rate) * 100) / 100;
+      const rate = defaultRateForMonth(mn, yr);
+      // Per-row Taka (2026-11-30 fix): Total Taka = sum of each row's
+      // Budget x its own Rate (takaOfRow, same as Payment), so months
+      // with different rates (Nov 140, Dec 142) both bill correctly and
+      // Agency can never diverge from Payment. The old single
+      // Settings-rate multiplication (Total Budget x rate) undercounted
+      // December: 153 x 140 = 21,420 vs per-row 21,726.
+      const totalTaka = Math.round(campaigns.reduce((s, r) => s + takaOfRow(r), 0) * 100) / 100;
 
       const payments = (await readRows('Payments', PAYMENT_HEADERS)).filter(isValidPaymentRow);
       const monthlyPayments = payments.filter(r => {

@@ -8621,7 +8621,7 @@ function renderEntryForm() {
       if (parsedStartForRate && rateInput) {
         const yy = parsedStartForRate.getFullYear();
         const mm = parsedStartForRate.getMonth() + 1;
-        rateInput.value = (yy > 2026 || (yy === 2026 && mm >= 12)) ? 142 : (state.rate || 140);
+        rateInput.value = (yy > 2026 || (yy === 2026 && mm >= 12)) ? 142 : 140;
       }
       const rate = parseFloat(rateInput?.value) || state.rate || 140;
 
