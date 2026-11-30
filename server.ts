@@ -3636,14 +3636,14 @@ async function nextSL(month: string, year: string | number): Promise<string> {
     return raw.length >= 4 && (raw.startsWith(monthPrefix) || (monthNum >= 10 && raw.startsWith(String(monthNum))));
   });
 
+  if (hasPrefixed && maxDirectNumber > 0 && String(maxDirectNumber).startsWith(monthPrefix)) {
+    return String(maxDirectNumber + 1);
+  }
+
   if (hasPrefixed && maxSeq > 0) {
     const nextSeq = maxSeq + 1;
     const formattedSeq = String(nextSeq).padStart(2, '0');
     return `${monthPrefix}${formattedSeq}`;
-  }
-
-  if (hasPrefixed && maxDirectNumber > 0 && String(maxDirectNumber).startsWith(monthPrefix)) {
-    return String(maxDirectNumber + 1);
   }
 
   if (!hasPrefixed && maxSeq > 0) {
@@ -3656,7 +3656,14 @@ async function nextSL(month: string, year: string | number): Promise<string> {
     return `${monthPrefix}${formattedSeq}`;
   }
 
-  return `${monthPrefix}01`;
+  // Month-wise SLs (user rule, 2026-11-30): a month with rows continues
+  // from its own max + 1; a brand-new month starts at <prefix>001
+  // (e.g. December 12001).
+  if (maxDirectNumber > 0) {
+    return String(maxDirectNumber + 1);
+  }
+
+  return `${monthPrefix}001`;
 }
 
 function extractAdAccountNumber(r: any): string {
@@ -5160,18 +5167,42 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
                   try {
                     const fresh = await fetchSheetCsvGviz(SHEET_ID, targetSheetEarly);
                     if (fresh && Array.isArray(fresh.rows) && fresh.rows.length > 0) {
-                      freshOk = true;
                       const slCol = (fresh.headers || []).findIndex((h: any) => String(h || '').trim().toLowerCase() === 'sl');
-                      for (const rowArr of fresh.rows) {
-                        const n = parseInt(String(rowArr[slCol >= 0 ? slCol : 0] || '').replace(/\D/g, ''), 10);
-                        if (n > 0) {
-                          usedSl.add(n);
-                          if (n > freshMax) freshMax = n;
+                      if (slCol >= 0) {
+                        freshOk = true;
+                        for (const rowArr of fresh.rows) {
+                          const n = parseInt(String(rowArr[slCol] || '').replace(/\D/g, ''), 10);
+                          if (n > 0) {
+                            usedSl.add(n);
+                            if (n > freshMax) freshMax = n;
+                          }
                         }
+                      } else {
+                        // GViz returns the spreadsheet's FIRST sheet when the
+                        // requested tab does not exist yet. Its headers have
+                        // no SL column, so this is a brand-new (empty) month
+                        // tab — not readable SL data. Counting its column-0
+                        // numbers (ad account numbers) produced a bogus SL.
+                        freshOk = true;
                       }
                     }
                   } catch (_) { /* retried below */ }
                   if (!freshOk && attempt < 2) await new Promise(r => setTimeout(r, 1000));
+                }
+                if (!freshOk) {
+                  // fetchSheetCsvGviz also returns null for a tab that exists
+                  // but has only a header row (no data rows yet). Distinguish
+                  // that from a genuinely unreadable sheet with one direct
+                  // GViz fetch: HTTP 200 with an SL header means empty tab.
+                  try {
+                    const res = await fetch(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(targetSheetEarly)}`, { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: AbortSignal.timeout(8000) });
+                    if (res.ok) {
+                      const parsed = parseCsvContent(await res.text());
+                      if (parsed && (parsed.headers || []).some((h: any) => String(h || '').trim().toLowerCase() === 'sl')) {
+                        freshOk = true; // empty tab, freshMax stays 0
+                      }
+                    }
+                  } catch (_) {}
                 }
                 if (!freshOk) {
                   // Do NOT fall back to stale memory: assigning from stale
@@ -5183,7 +5214,20 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
               }
               const memoryMax = usedSl.size ? Math.max(...usedSl) : 0;
               const baseMax = Math.max(freshMax, memoryMax);
-              nextSl = baseMax > 0 ? baseMax + 1 : (parseInt(targetPrefix + '01', 10) || 1001);
+              // Month-wise SLs (user rule, 2026-11-30): a new month tab
+              // starts at <month prefix>001 (e.g. December 12001), then
+              // continues +1 within the tab. A global uniqueness guard
+              // bumps past any SL already used in another tab, so an SL
+              // can never repeat.
+              nextSl = baseMax > 0 ? baseMax + 1 : (parseInt(targetPrefix + '001', 10) || 1001);
+              const allUsedSl = new Set<number>();
+              for (const recs of Object.values(memoryStore.campaigns || {})) {
+                for (const r of (recs as any[])) {
+                  const n = parseInt(String(r?.['SL'] ?? '').replace(/\D/g, ''), 10);
+                  if (n > 0) allUsedSl.add(n);
+                }
+              }
+              while (allUsedSl.has(nextSl)) nextSl++;
               usedSlBySheet.set(targetSheetEarly, usedSl);
               nextSlBySheet.set(targetSheetEarly, nextSl);
             }

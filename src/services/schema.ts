@@ -352,20 +352,11 @@ export function formatMonthSL(slInput: any, monthName?: string, year?: string | 
   const numOnly = parseInt(raw.replace(/\D/g, ''), 10);
   if (isNaN(numOnly)) return raw;
 
-  if (numOnly >= 1000 && (String(numOnly).startsWith(monthPrefix) || (monthNum < 10 && String(numOnly).startsWith(monthPrefix1)))) {
+  // SLs are globally serial across all months (e.g. Nov 11704 -> Dec 11705).
+  // A 4+ digit value is already a full serial: never re-prefix it to the
+  // target month (that turned a continuing 11705 into 12705 for December).
+  if (numOnly >= 1000) {
     return String(numOnly);
-  }
-
-  // If numOnly was 4+ digits from another month (e.g. 1045 but target is September '09' or vice versa), extract sequence
-  if (String(numOnly).length >= 4) {
-    const seq = parseInt(String(numOnly).slice(2), 10);
-    if (!isNaN(seq) && seq > 0) {
-      return `${monthPrefix}${String(seq).padStart(2, '0')}`;
-    }
-  }
-
-  if (numOnly < 1000) {
-    return `${monthPrefix}${String(numOnly).padStart(2, '0')}`;
   }
 
   return `${monthPrefix}${String(numOnly).padStart(2, '0')}`;
