@@ -335,6 +335,33 @@ export function calculateEndDate(startDateInput: any, days: number): string {
   return formatCustomDate(end);
 }
 
+// SL scheme (user rule, 2026-11-30): from December 2026 onward, SL =
+// YYMM + 3-digit serial, numeric, no hyphen (2612001 = Dec 2026 #1,
+// 2701001 = Jan 2027 #1). Earlier months keep legacy serials
+// (Sep 9xxx, Oct 10xxx, Nov 11xxx).
+export function isYymmSlMonth(monthName?: string, year?: string | number): boolean {
+  const mIdx = MONTHS.findIndex(m => m.toLowerCase() === String(monthName || '').toLowerCase());
+  const monthNum = mIdx >= 0 ? mIdx + 1 : 0;
+  const y = parseInt(String(year ?? ''), 10);
+  if (isNaN(y) || monthNum === 0) return false;
+  return y > 2026 || (y === 2026 && monthNum >= 12);
+}
+
+export function yymmSlBase(monthName?: string, year?: string | number): number {
+  const mIdx = MONTHS.findIndex(m => m.toLowerCase() === String(monthName || '').toLowerCase());
+  const monthNum = mIdx >= 0 ? mIdx + 1 : 1;
+  const y = parseInt(String(year ?? ''), 10) || 2026;
+  const yy = String(y % 100).padStart(2, '0');
+  const mm = String(monthNum).padStart(2, '0');
+  return parseInt(`${yy}${mm}000`, 10);
+}
+
+// Fixed dollar rate by entry month (user rule, 2026-11-30): December 2026
+// onward = 142; earlier months = 140.
+export function defaultRateForMonth(monthName?: string, year?: string | number): number {
+  return isYymmSlMonth(monthName, year) ? 142 : 140;
+}
+
 export function formatMonthSL(slInput: any, monthName?: string, year?: string | number): string {
   const raw = String(slInput || '').trim().replace(/^#/, '');
   if (!raw) return '';
@@ -352,9 +379,9 @@ export function formatMonthSL(slInput: any, monthName?: string, year?: string | 
   const numOnly = parseInt(raw.replace(/\D/g, ''), 10);
   if (isNaN(numOnly)) return raw;
 
-  // SLs are globally serial across all months (e.g. Nov 11704 -> Dec 11705).
-  // A 4+ digit value is already a full serial: never re-prefix it to the
-  // target month (that turned a continuing 11705 into 12705 for December).
+  // A 4+ digit value is already a full serial (legacy 11xxx or YYMM
+  // 2612xxx): never re-prefix it to the target month (that turned a
+  // continuing 11705 into 12705 for December).
   if (numOnly >= 1000) {
     return String(numOnly);
   }
@@ -427,9 +454,9 @@ export function normalizeCampaign(d: any, defaultMonth?: string, defaultYear?: s
   const rawDay = String(d.day ?? d.Day ?? x['Day'] ?? '1').replace(/[^0-9]/g, '');
   x['Day'] = Math.max(1, parseInt(rawDay, 10) || 1);
 
-  const rawRate = String(d.rate ?? d.Rate ?? d['Dollar Rate (৳)'] ?? x['Rate'] ?? '140').replace(/[^0-9.]/g, '');
+  const rawRate = String(d.rate ?? d.Rate ?? d['Dollar Rate (৳)'] ?? x['Rate'] ?? '').replace(/[^0-9.]/g, '');
   const parsedRate = parseFloat(rawRate);
-  x['Rate'] = (!isNaN(parsedRate) && parsedRate > 0) ? parsedRate : 140;
+  x['Rate'] = (!isNaN(parsedRate) && parsedRate > 0) ? parsedRate : defaultRateForMonth(targetMonth, targetYear);
 
   // Taka rule (2026-11-03, multi-campaign bug): Taka is ALWAYS Budget x Rate.
   // Never trust a supplied Taka — in a batch save the main row's Taka used
@@ -438,7 +465,7 @@ export function normalizeCampaign(d: any, defaultMonth?: string, defaultYear?: s
   // and this trust branch kept it: a $5 extra row inherited the $35 main
   // row's ৳4,900. The supplied value is ignored entirely now.
   const calculatedTaka = Number(x['Budget']) * Number(x['Rate']);
-  x['Taka'] = calculatedTaka > 0 ? calculatedTaka.toFixed(2) : (Number(x['Budget']) * 140).toFixed(2);
+  x['Taka'] = calculatedTaka > 0 ? calculatedTaka.toFixed(2) : (Number(x['Budget']) * Number(x['Rate'])).toFixed(2);
 
   x['Types'] = d.types || d.Types || x['Types'] || 'Boost';
   x['Status'] = d.status || d.Status || x['Status'] || 'Old Page';

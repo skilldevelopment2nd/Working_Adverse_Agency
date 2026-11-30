@@ -179,6 +179,13 @@ function computeClientNextSL(month, year) {
   let maxSeq = 0;
   let maxDirectNumber = 0;
 
+  // YYMM SL scheme (user rule, 2026-11-30): Dec 2026 onward = YYMM + 3-digit serial.
+  const yNum = parseInt(targetYear, 10);
+  const isYymmMonth = !isNaN(yNum) && (yNum > 2026 || (yNum === 2026 && monthNum >= 12));
+  const yymmPrefix = isYymmMonth ? `${String(yNum % 100).padStart(2, '0')}${monthPrefix}` : '';
+  const yymmBase = isYymmMonth ? parseInt(`${yymmPrefix}000`, 10) : 0;
+  let maxYymm = 0;
+
   allRecords.forEach(r => {
     if (!r) return;
     const rMonth = String(r['Month'] || r.month || '').trim().toLowerCase();
@@ -196,6 +203,9 @@ function computeClientNextSL(month, year) {
       const numOnly = parseInt(raw.replace(/\D/g, ''), 10);
       if (!isNaN(numOnly) && String(numOnly).startsWith(monthPrefix) && numOnly > maxDirectNumber) {
         maxDirectNumber = numOnly;
+      }
+      if (isYymmMonth && !isNaN(numOnly) && String(numOnly).startsWith(yymmPrefix) && numOnly > maxYymm) {
+        maxYymm = numOnly;
       }
 
       if (raw.length >= 4 && (raw.startsWith(monthPrefix) || (monthNum >= 10 && raw.startsWith(String(monthNum))))) {
@@ -220,6 +230,10 @@ function computeClientNextSL(month, year) {
     const raw = String(r['SL'] ?? r.sl ?? r.sl_no ?? '').trim();
     return raw.length >= 4 && (raw.startsWith(monthPrefix) || (monthNum >= 10 && raw.startsWith(String(monthNum))));
   });
+
+  if (isYymmMonth) {
+    return String(Math.max(yymmBase + 1, maxYymm + 1));
+  }
 
   if (hasPrefixed && maxSeq > 0) {
     return `${monthPrefix}${String(maxSeq + 1).padStart(2, '0')}`;
@@ -8600,8 +8614,16 @@ function renderEntryForm() {
     const updateCampaignCalc = () => {
       const day = parseFloat(dayInput?.value) || 0;
       const budget = parseFloat(budgetInput?.value) || 0;
-      const rate = parseFloat(rateInput?.value) || state.rate || 140;
       const start = startInput?.value || getTodayLocalDateStr();
+      // Month-wise fixed rate (user rule, 2026-11-30): December 2026 onward
+      // = 142; earlier months use the settings rate (140).
+      const parsedStartForRate = parseAnyDate(start);
+      if (parsedStartForRate && rateInput) {
+        const yy = parsedStartForRate.getFullYear();
+        const mm = parsedStartForRate.getMonth() + 1;
+        rateInput.value = (yy > 2026 || (yy === 2026 && mm >= 12)) ? 142 : (state.rate || 140);
+      }
+      const rate = parseFloat(rateInput?.value) || state.rate || 140;
 
       // Auto calculate End Date: Start Date + Day
       if (start && day > 0 && endEl) {

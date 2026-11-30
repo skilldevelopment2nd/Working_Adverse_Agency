@@ -10,7 +10,8 @@ import {
   MONTHS, MENU, CH, PAYMENT_HEADERS, TODAY_HEADERS, PAGE_SUMMARY_HEADERS,
   AGENCY_SPENDING_HEADERS, MONTHLY_CLOSING_HEADERS, AGENCY_COST_HEADERS, END_ADS_HEADERS, AD_ACCOUNT_BILLING_HEADERS,
   ALL_DATE_HEADERS, isDateHeader, normalizeRowDates,
-  parseAnyDate, formatCustomDate, isSameDay, getTodayFormatted, toInputDateValue, calculateEndDate, getNowBST, normalizeCampaign
+  parseAnyDate, formatCustomDate, isSameDay, getTodayFormatted, toInputDateValue, calculateEndDate, getNowBST, normalizeCampaign,
+  isYymmSlMonth, yymmSlBase, defaultRateForMonth
 } from './src/services/schema.js'; // NOTE: `.js` (not `.ts`) — package.json is
 // "type": "module", so Node's ESM loader needs the extension; Vercel's
 // function runtime failed with ERR_MODULE_NOT_FOUND on the `.ts` specifier
@@ -3630,6 +3631,14 @@ async function nextSL(month: string, year: string | number): Promise<string> {
     }
   });
 
+  // YYMM SL scheme (user rule, 2026-11-30): December 2026 onward uses
+  // YYMM + 3-digit serial (2612001...). Continue from the tab max, never
+  // below the month base + 1.
+  if (isYymmSlMonth(cleanMonth, cleanYear)) {
+    const base = yymmSlBase(cleanMonth, cleanYear);
+    return String(Math.max(base + 1, maxDirectNumber + 1));
+  }
+
   // Check if this month uses 4-digit prefixed SLs or simple sequential SLs (like 1..120)
   const hasPrefixed = allCandidates.some((r: any) => {
     const raw = String(r?.['SL'] ?? r?.sl ?? r?.sl_no ?? '').trim();
@@ -5214,12 +5223,17 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
               }
               const memoryMax = usedSl.size ? Math.max(...usedSl) : 0;
               const baseMax = Math.max(freshMax, memoryMax);
-              // Month-wise SLs (user rule, 2026-11-30): a new month tab
-              // starts at <month prefix>001 (e.g. December 12001), then
-              // continues +1 within the tab. A global uniqueness guard
+              // SL scheme (user rule, 2026-11-30): December 2026 onward =
+              // YYMM + 3-digit serial (2612001...), continuing +1 within
+              // the tab. Legacy months keep tab max + 1 (a new legacy tab
+              // starts at <month prefix>001). A global uniqueness guard
               // bumps past any SL already used in another tab, so an SL
               // can never repeat.
-              nextSl = baseMax > 0 ? baseMax + 1 : (parseInt(targetPrefix + '001', 10) || 1001);
+              if (isYymmSlMonth(month, year)) {
+                nextSl = Math.max(yymmSlBase(month, year) + 1, baseMax + 1);
+              } else {
+                nextSl = baseMax > 0 ? baseMax + 1 : (parseInt(targetPrefix + '001', 10) || 1001);
+              }
               const allUsedSl = new Set<number>();
               for (const recs of Object.values(memoryStore.campaigns || {})) {
                 for (const r of (recs as any[])) {
@@ -5361,7 +5375,8 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
       // Ensure Rate is positive
       let safeRate = parseFloat(String(d.rate ?? d.Rate ?? '').replace(/[^0-9.]/g, ''));
       if (isNaN(safeRate) || safeRate <= 0) {
-        safeRate = parseFloat(String(r?.Rate || r?.rate || memoryStore.settings.rate || '140').replace(/[^0-9.]/g, '')) || 140;
+        const prevRate = parseFloat(String(r?.Rate || r?.rate || '').replace(/[^0-9.]/g, ''));
+        safeRate = (!isNaN(prevRate) && prevRate > 0) ? prevRate : (isYymmSlMonth(targetMonth, targetYear) ? 142 : (parseFloat(String(memoryStore.settings.rate || '140').replace(/[^0-9.]/g, '')) || 140));
       }
 
       // Guaranteed atomic Taka calculation
