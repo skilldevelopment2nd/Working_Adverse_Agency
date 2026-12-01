@@ -8,7 +8,7 @@ import { google, sheets_v4 } from 'googleapis';
 import path from 'path';
 import {
   MONTHS, MENU, CH, PAYMENT_HEADERS, TODAY_HEADERS, PAGE_SUMMARY_HEADERS,
-  AGENCY_SPENDING_HEADERS, MONTHLY_CLOSING_HEADERS, AGENCY_COST_HEADERS, END_ADS_HEADERS, AD_ACCOUNT_BILLING_HEADERS,
+  AGENCY_SPENDING_HEADERS, MONTHLY_CLOSING_HEADERS, AGENCY_COST_HEADERS, CLOSING_OVERRIDE_HEADERS, END_ADS_HEADERS, AD_ACCOUNT_BILLING_HEADERS,
   ALL_DATE_HEADERS, isDateHeader, normalizeRowDates,
   parseAnyDate, formatCustomDate, isSameDay, getTodayFormatted, toInputDateValue, calculateEndDate, getNowBST, normalizeCampaign,
   isYymmSlMonth, yymmSlBase, defaultRateForMonth
@@ -240,6 +240,7 @@ interface MemoryStore {
   payments: any[];
   agencyCosts: any[];
   monthlyClosing: any[];
+  closingOverrides: any[];
   adAccountBilling: { [accountName: string]: AdAccountBillingData };
   campaignVerifications?: { [key: string]: { verified: boolean; verifiedBy: string; verifiedAt: string; notes?: string } };
   users: { displayName: string; role: 'admin' | 'viewer'; pin: string }[];
@@ -261,6 +262,7 @@ const memoryStore: MemoryStore = {
   payments: [],
   agencyCosts: [],
   monthlyClosing: [],
+  closingOverrides: [],
   adAccountBilling: {},
   campaignVerifications: {},
   users: [
@@ -548,6 +550,7 @@ function seedInitialMemoryStore() {
   memoryStore.payments = [];
   memoryStore.agencyCosts = [];
   memoryStore.monthlyClosing = [];
+  memoryStore.closingOverrides = [];
   // No hardcoded data: the store starts empty and is filled only by syncing
   // the connected Google Sheet.
 }
@@ -913,7 +916,7 @@ async function discoverSheetNamesFromHtml(sheetId: string): Promise<string[]> {
   MONTHS.forEach(m => {
     discovered.add(`Campaign_${m}_${currentYear}`);
   });
-  ['Payments', 'Page List', 'Ad Accounts', 'Agency_Cost', 'Monthly_Closing'].forEach(n => discovered.add(n));
+  ['Payments', 'Page List', 'Ad Accounts', 'Agency_Cost', 'Monthly_Closing', 'Closing_Overrides'].forEach(n => discovered.add(n));
 
   // Exclude Today_Created tab so historical records across all months are not mixed into campaign counts
   return Array.from(discovered).filter(t => !t.toLowerCase().includes('today'));
@@ -1394,6 +1397,33 @@ function ingestSheetRows(title: string, headers: string[], dataRows: any[][]) {
     return;
   }
 
+  // Closing_Overrides (2026-12-01): per-month Agency Calculation cost
+  // inputs persisted in the sheet. Sheet is the source of truth per
+  // Month+Year; local-only months (not yet synced) are kept.
+  if (lowerTitle === 'closing_overrides') {
+    const remote = parsed
+      .filter(r => String(r['Month'] || '').trim() && String(r['Year'] || '').trim())
+      .map(r => ({
+        ...r,
+        'Month': String(r['Month']).trim(),
+        'Year': String(r['Year']).trim(),
+        'Agency Ads Cost': Number(r['Agency Ads Cost'] || 0) || 0,
+        'Others Cost': Number(r['Others Cost'] || 0) || 0,
+        'Others Cost Note': String(r['Others Cost Note'] || '').trim(),
+        'Office Rent': Number(r['Office Rent'] || 0) || 0,
+        'Final Paid': Number(r['Final Paid'] || 0) || 0,
+        _recordId: String(r['Record ID'] || '').trim() || r._recordId
+      }));
+    const merged = [...remote];
+    (memoryStore.closingOverrides || []).forEach(localO => {
+      const key = `${String(localO['Month'] || '').trim().toLowerCase()}_${String(localO['Year'] || '').trim()}`;
+      const present = merged.some(sp => `${String(sp['Month'] || '').trim().toLowerCase()}_${String(sp['Year'] || '').trim()}` === key);
+      if (!present) merged.push(localO);
+    });
+    memoryStore.closingOverrides = merged;
+    return;
+  }
+
   // Ignore non-campaign sheets (e.g. Page_Summary, End_ADS, Monthly_Closing)
   if (
     lowerTitle.includes('summary') ||
@@ -1702,6 +1732,7 @@ async function ensureBaseSheets() {
     ['Agency_Spending', AGENCY_SPENDING_HEADERS],
     ['Monthly_Closing', MONTHLY_CLOSING_HEADERS],
     ['Agency_Cost', AGENCY_COST_HEADERS],
+    ['Closing_Overrides', CLOSING_OVERRIDE_HEADERS],
     ['End_ADS', END_ADS_HEADERS]
   ];
   for (const [n, h] of all) {
@@ -1725,6 +1756,9 @@ async function readRows(name: string, headers: string[]): Promise<any[]> {
   }
   if ((lowerName.includes('agency_cost') || lowerName === 'cost') && memoryStore.agencyCosts.length > 0) {
     return memoryStore.agencyCosts.filter(isValidAgencyCostRow);
+  }
+  if (lowerName === 'closing_overrides' && (memoryStore.closingOverrides || []).length > 0) {
+    return [...memoryStore.closingOverrides];
   }
   if ((lowerName === 'today_created' || lowerName === 'today') && memoryStore.todayCreated.length > 0) {
     return memoryStore.todayCreated.filter(isValidCampaignRow);
@@ -1831,6 +1865,9 @@ async function readRows(name: string, headers: string[]): Promise<any[]> {
   }
   if (lowerName.includes('agency_cost') || lowerName === 'cost') {
     return memoryStore.agencyCosts.filter(isValidAgencyCostRow);
+  }
+  if (lowerName === 'closing_overrides') {
+    return [...(memoryStore.closingOverrides || [])];
   }
   if (lowerName.includes('monthly_closing') || lowerName.includes('closing')) {
     return [...memoryStore.monthlyClosing];
@@ -1979,6 +2016,14 @@ async function appendRow(name: string, headers: string[], row: any, immediateSyn
       memoryStore.monthlyClosing[existingIdx] = { ...memoryStore.monthlyClosing[existingIdx], ...row };
     } else {
       memoryStore.monthlyClosing.push({ ...row, _row: memoryStore.monthlyClosing.length + 2 });
+    }
+  } else if (name === 'Closing_Overrides') {
+    if (!Array.isArray(memoryStore.closingOverrides)) memoryStore.closingOverrides = [];
+    const existingIdx = memoryStore.closingOverrides.findIndex(m => String(m.Month || '').trim().toLowerCase() === String(row.Month || '').trim().toLowerCase() && String(m.Year) === String(row.Year));
+    if (existingIdx >= 0) {
+      memoryStore.closingOverrides[existingIdx] = { ...memoryStore.closingOverrides[existingIdx], ...row };
+    } else {
+      memoryStore.closingOverrides.push({ ...row, _row: memoryStore.closingOverrides.length + 2 });
     }
   } else if (name === 'Page List') {
     if (row['Page Name'] && !memoryStore.pages.includes(row['Page Name'])) {
@@ -2367,6 +2412,7 @@ async function updateRowAt(name: string, headers: string[], rowNo?: number, row?
   else if (name.startsWith('Campaign_') && memoryStore.campaigns[name]) oldRow = findOldRow(memoryStore.campaigns[name]);
   else if (name === 'Today_Created') oldRow = findOldRow(memoryStore.todayCreated);
   else if (name === 'Agency_Cost') oldRow = findOldRow(memoryStore.agencyCosts);
+  else if (name === 'Closing_Overrides') oldRow = findOldRow(memoryStore.closingOverrides || []);
   // MatchInfo for the sheet write: OLD content for payment fields (see
   // above), so content matching in the connector finds the existing row.
   const syncMatchInfo = matchInfo || {
@@ -2395,6 +2441,10 @@ async function updateRowAt(name: string, headers: string[], rowNo?: number, row?
   } else if (name === 'Agency_Cost') {
     const idx = memoryStore.agencyCosts.findIndex(r => isMatch(r));
     if (idx >= 0) memoryStore.agencyCosts[idx] = { ...row, _row: targetRowNo || memoryStore.agencyCosts[idx]._row };
+  } else if (name === 'Closing_Overrides') {
+    if (!Array.isArray(memoryStore.closingOverrides)) memoryStore.closingOverrides = [];
+    const idx = memoryStore.closingOverrides.findIndex(r => isMatch(r));
+    if (idx >= 0) memoryStore.closingOverrides[idx] = { ...row, _row: targetRowNo || memoryStore.closingOverrides[idx]._row };
   }
   saveStoreToDisk();
 
@@ -2501,6 +2551,9 @@ async function deleteRowAt(name: string, rowNo?: number, recordId?: string, matc
   }
   if (name === 'Agency_Cost' || name.toLowerCase().includes('cost')) {
     memoryStore.agencyCosts = memoryStore.agencyCosts.filter(r => !isMatch(r));
+  }
+  if (name === 'Closing_Overrides') {
+    memoryStore.closingOverrides = (memoryStore.closingOverrides || []).filter(r => !isMatch(r));
   }
   saveStoreToDisk();
 
@@ -6261,6 +6314,27 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
         if (type.includes('ads') || type.includes('ad')) agencyAdsCost += cost;
         if (type.includes('rent') || type.includes('office')) officeRent += cost;
       });
+
+      // Saved closing overrides (2026-12-01): the Agency Calculation
+      // cost inputs (Agency Ads Cost / Others Cost / Office Rent /
+      // Final Paid) persist per month in the Closing_Overrides sheet
+      // tab. When a saved row exists for this month it wins over the
+      // Agency_Cost-derived values, so the invoice shows exactly what
+      // was typed — on any device, at any later download.
+      const overrideRows = await readRows('Closing_Overrides', CLOSING_OVERRIDE_HEADERS);
+      const savedOverride = (overrideRows || []).find(r =>
+        String(r.Month || r['Month'] || '').trim().toLowerCase() === String(mn).trim().toLowerCase() &&
+        String(r.Year || r['Year'] || '').trim() === String(yr).trim()
+      );
+      let othersCost = 0, othersCostNote = '', finalPaid = 0;
+      if (savedOverride) {
+        agencyAdsCost = Number(savedOverride['Agency Ads Cost'] ?? savedOverride.agencyAdsCost ?? 0) || 0;
+        officeRent = Number(savedOverride['Office Rent'] ?? savedOverride.officeRent ?? 0) || 0;
+        othersCost = Number(savedOverride['Others Cost'] ?? savedOverride.othersCost ?? 0) || 0;
+        othersCostNote = String(savedOverride['Others Cost Note'] ?? savedOverride.othersCostNote ?? '').trim();
+        finalPaid = Number(savedOverride['Final Paid'] ?? savedOverride.finalPaid ?? 0) || 0;
+      }
+
       const agencyAdsShare = Math.round((agencyAdsCost / 2) * 100) / 100;
       const officeRentShare = Math.round((officeRent / 2) * 100) / 100;
       const finalDue = Math.round((totalDue + agencyAdsShare - officeRentShare) * 100) / 100;
@@ -6277,8 +6351,12 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
         totalCost,
         agencyAdsCost,
         agencyAdsShare,
+        othersCost,
+        othersCostNote,
         officeRent,
         officeRentShare,
+        finalPaid,
+        closingOverrideSaved: !!savedOverride,
         finalDue,
         rate,
         costRows: monthlyCosts.map(c => ({ type: c.Type || c.type, cost: Number(c.Cost || c.cost || 0), status: c.Status || c.status || 'Due' })),
@@ -6288,16 +6366,54 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
         currentYear: yr
       };
     }
+    case 'saveClosingOverrides': {
+      // Persist the Agency Calculation cost inputs for one month+year
+      // in the Closing_Overrides sheet tab (2026-12-01), so they
+      // survive across devices and later invoice downloads instead of
+      // living only in one browser's localStorage. One row per month.
+      requireAdmin(req);
+      const [month, year, vals] = args;
+      const mn = String(month || '').trim();
+      const yr = String(year || '').trim();
+      if (!mn || !yr || !MONTHS.some(m => m.toLowerCase() === mn.toLowerCase())) {
+        return { success: false, message: 'Valid month and year are required' };
+      }
+      const v = vals || {};
+      const num = (x: any) => { const n = Number(x); return isNaN(n) ? 0 : Math.round(n * 100) / 100; };
+      const recId = `closing_${mn.toLowerCase()}_${yr}`;
+      const row: any = {
+        'Month': mn,
+        'Year': yr,
+        'Agency Ads Cost': num(v.agencyAdsCost ?? v['Agency Ads Cost']),
+        'Others Cost': num(v.othersCost ?? v['Others Cost']),
+        'Others Cost Note': String(v.othersCostNote ?? v['Others Cost Note'] ?? '').trim(),
+        'Office Rent': num(v.officeRent ?? v['Office Rent']),
+        'Final Paid': num(v.finalPaid ?? v['Final Paid']),
+        'Updated At': getTodayFormatted(),
+        'Record ID': recId,
+        _recordId: recId
+      };
+      const existing = (await readRows('Closing_Overrides', CLOSING_OVERRIDE_HEADERS)).find(r =>
+        String(r.Month || r['Month'] || '').trim().toLowerCase() === mn.toLowerCase() &&
+        String(r.Year || r['Year'] || '').trim() === yr
+      );
+      if (existing && existing._row) {
+        await updateRowAt('Closing_Overrides', CLOSING_OVERRIDE_HEADERS, existing._row, { ...existing, ...row }, recId);
+      } else {
+        await appendRow('Closing_Overrides', CLOSING_OVERRIDE_HEADERS, row);
+      }
+      invalidateSheetCache('Closing_Overrides');
+      saveStoreToDisk();
+      return { success: true, record: row };
+    }
     case 'getMonthClosingReport': {
       const [month, year] = args;
       const calc = await rpc('getAgencyCalculation', [month, year], req, res);
-      let agencyAdsCost = 0, officeRent = 0;
-      (calc.costRows || []).forEach((r: any) => {
-        const type = String(r.type || '').toLowerCase();
-        const cost = Number(r.cost || 0);
-        if (type.includes('ads') || type.includes('ad')) agencyAdsCost += cost;
-        if (type.includes('rent') || type.includes('office')) officeRent += cost;
-      });
+      // calc.agencyAdsCost / calc.officeRent already include the saved
+      // Closing_Overrides values when present (2026-12-01); without a
+      // saved row they equal the Agency_Cost-derived sums.
+      const agencyAdsCost = Number(calc.agencyAdsCost || 0);
+      const officeRent = Number(calc.officeRent || 0);
       const agencyAdsShare = agencyAdsCost / 2;
       const officeRentShare = officeRent / 2;
       const monthlyDue = Number(calc.totalDue || 0);
@@ -6479,6 +6595,11 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
           }
           return v;
         }))];
+      }
+
+      // 9. Closing Overrides (per-month Agency Calculation cost inputs)
+      if ((memoryStore.closingOverrides || []).length > 0) {
+        data['Closing_Overrides'] = [CLOSING_OVERRIDE_HEADERS, ...memoryStore.closingOverrides.map(r => CLOSING_OVERRIDE_HEADERS.map(h => r[h] ?? ''))];
       }
 
       return { success: true, allSheetsData: data };
@@ -6937,6 +7058,7 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
       if (memoryStore.adAccounts && memoryStore.adAccounts.length > 0) allSheetsSummary['Ad Accounts'] = memoryStore.adAccounts.length;
       if (memoryStore.agencyCosts && memoryStore.agencyCosts.length > 0) allSheetsSummary['Agency_Cost'] = memoryStore.agencyCosts.length;
       if (memoryStore.monthlyClosing && memoryStore.monthlyClosing.length > 0) allSheetsSummary['Monthly_Closing'] = memoryStore.monthlyClosing.length;
+      if (memoryStore.closingOverrides && memoryStore.closingOverrides.length > 0) allSheetsSummary['Closing_Overrides'] = memoryStore.closingOverrides.length;
 
       // 2. Identify target campaigns
       let targetWorksheet = 'All Campaign Sheets';
@@ -7048,6 +7170,7 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
       memoryStore.payments = [];
       memoryStore.agencyCosts = [];
       memoryStore.monthlyClosing = [];
+      memoryStore.closingOverrides = [];
       memoryStore.pages = [];
       memoryStore.adAccounts = [];
       sheetReadCache.clear();
@@ -7066,6 +7189,7 @@ async function rpc(method: string, args: any[], req: express.Request, res: expre
       memoryStore.payments = [];
       memoryStore.agencyCosts = [];
       memoryStore.monthlyClosing = [];
+      memoryStore.closingOverrides = [];
       memoryStore.pages = [];
       memoryStore.adAccounts = [];
       sheetReadCache.clear();

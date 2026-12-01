@@ -6,6 +6,7 @@ export const PAGE_SUMMARY_HEADERS=['Page Name','Total Ads','Total Budget $'];
 export const AGENCY_SPENDING_HEADERS=['Month','Year','Total Spend $'];
 export const MONTHLY_CLOSING_HEADERS=['Month','Year','Status','Closed At','Closed By','Total Campaign','Total Budget $','Total Campaign Taka','Total Paid (৳)','Total Due (৳)','Agency Cost (৳)','Rate'];
 export const AGENCY_COST_HEADERS=['Date','Month','Year','Type','Cost','Per Person Cost','Status','Record ID'];
+export const CLOSING_OVERRIDE_HEADERS=['Month','Year','Agency Ads Cost','Others Cost','Others Cost Note','Office Rent','Final Paid','Updated At','Record ID'];
 export const END_ADS_HEADERS=['Page Name','Start Date','End Date','Day','Budget','Type'];
 export const AD_ACCOUNT_BILLING_HEADERS=['Ad Account','ID Name','Due ($)','Threshold ($)','Remaining ($)','Billing Date','Active Spend ($)','Active Ads','Card / Method','Status','Last Checked'];
 export const MENU=[

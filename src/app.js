@@ -5674,11 +5674,29 @@ function renderAgencyCalculationView(calcData) {
     }
   } catch (_) {}
 
-  const agencyAdsCost = savedOverrides.agencyAdsCost !== undefined ? savedOverrides.agencyAdsCost : (d.agencyAdsCost || 0);
-  const othersCost = savedOverrides.othersCost !== undefined ? savedOverrides.othersCost : (d.othersCost || d.otherExpense || 0);
-  const othersCostNote = savedOverrides.othersCostNote !== undefined ? savedOverrides.othersCostNote : (d.othersCostNote || '');
-  const officeRent = savedOverrides.officeRent !== undefined ? savedOverrides.officeRent : (d.officeRent || 0);
-  const finalPaid = savedOverrides.finalPaid !== undefined ? savedOverrides.finalPaid : (d.finalPaid || 0);
+  // Server-saved closing overrides (2026-12-01): when the server has a
+  // saved Closing_Overrides row for this month, those values are final
+  // (they persist in the sheet across devices). localStorage is only
+  // the fallback until the first server save lands.
+  const serverSaved = d.closingOverrideSaved === true;
+  const agencyAdsCost = serverSaved ? (d.agencyAdsCost || 0) : (savedOverrides.agencyAdsCost !== undefined ? savedOverrides.agencyAdsCost : (d.agencyAdsCost || 0));
+  const othersCost = serverSaved ? (d.othersCost || 0) : (savedOverrides.othersCost !== undefined ? savedOverrides.othersCost : (d.othersCost || d.otherExpense || 0));
+  const othersCostNote = serverSaved ? (d.othersCostNote || '') : (savedOverrides.othersCostNote !== undefined ? savedOverrides.othersCostNote : (d.othersCostNote || ''));
+  const officeRent = serverSaved ? (d.officeRent || 0) : (savedOverrides.officeRent !== undefined ? savedOverrides.officeRent : (d.officeRent || 0));
+  const finalPaid = serverSaved ? (d.finalPaid || 0) : (savedOverrides.finalPaid !== undefined ? savedOverrides.finalPaid : (d.finalPaid || 0));
+
+  // One-time migration: values typed before the server save existed
+  // live only in this browser's localStorage — push them to the sheet
+  // once so they become permanent (e.g. November Ads 780 / Rent 2500).
+  if (!serverSaved && savedOverrides && (savedOverrides.agencyAdsCost || savedOverrides.othersCost || savedOverrides.officeRent || savedOverrides.finalPaid || String(savedOverrides.othersCostNote || '').trim())) {
+    try {
+      window.__closingOverrideMigrated = window.__closingOverrideMigrated || {};
+      if (!window.__closingOverrideMigrated[overrideKey]) {
+        window.__closingOverrideMigrated[overrideKey] = true;
+        cloudRpc('saveClosingOverrides', [month, String(year), { agencyAdsCost, othersCost, othersCostNote, officeRent, finalPaid }]).catch(() => {});
+      }
+    } catch (_) {}
+  }
 
   // Calculation formula: (Total Due + Agency Ads Cost + Others Cost) - Office Rent
   const finalDue = (totalDue + agencyAdsCost + othersCost) - officeRent;
@@ -6031,6 +6049,18 @@ window.recalcAgencyClosingStatement = function() {
       remainingDue: remainingDue
     };
     localStorage.setItem('adverse_closing_overrides', JSON.stringify(parsed));
+  } catch (_) {}
+
+  // Persist to server/sheet (2026-12-01) so the costs survive across
+  // devices and later invoice downloads. Debounced; the localStorage
+  // copy above stays as the instant local fallback.
+  try {
+    if (window.__closingSaveTimer) clearTimeout(window.__closingSaveTimer);
+    const payload = { agencyAdsCost: adsVal, othersCost: othersVal, othersCostNote: othersNoteVal, officeRent: rentVal, finalPaid: finalPaidVal };
+    const mm = m, yy = String(y);
+    window.__closingSaveTimer = setTimeout(() => {
+      cloudRpc('saveClosingOverrides', [mm, yy, payload]).catch(() => {});
+    }, 800);
   } catch (_) {}
 };
 
