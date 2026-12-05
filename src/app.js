@@ -342,6 +342,7 @@ async function executeSingleRpc(method, args) {
         method: 'POST',
         headers: reqHeaders,
         credentials: 'include',
+        cache: 'no-store',
         body: JSON.stringify({ method, args, pin: savedPin, token: savedToken, role: savedRole, sheetId, webhookUrl })
       });
       const rawText = await res.text();
@@ -399,6 +400,7 @@ async function executeBatchRpc(batchPayload) {
         method: 'POST',
         headers: reqHeaders,
         credentials: 'include',
+        cache: 'no-store',
         body: JSON.stringify({ batch: batchPayload, pin: savedPin, token: savedToken, role: savedRole, sheetId, webhookUrl })
       });
       const rawText = await res.text();
@@ -14143,12 +14145,28 @@ document.addEventListener('DOMContentLoaded', () => {
   startLiveClock();
   initScrollToTop();
 
-  // Realtime Sheet-to-App silent background sync (Every 15s when active)
+  // Realtime Sheet-to-App silent background sync.
+  // Viewer instant-update fix (2026-12-05): the Viewer used to lag 10-30s
+  // behind Admin entries because it only refetched every 25s (and on focus
+  // only when >15s stale). Viewer now refetches when >5s stale (checked
+  // every 5s) and almost immediately on focus / tab-visible. Admin
+  // thresholds are unchanged (15s focus / 25s interval).
+  const viewerStaleMs = (focusMs, intervalMs) => (state.userRole === 'viewer' ? focusMs : intervalMs);
   window.addEventListener('focus', () => {
     if (state.currentMenu) {
       const cacheKey = `${state.currentMenu.key}_${state.filters.month}_${state.filters.year}_${state.filters.date}_${state.filters.pageType}_${state.filters.scope || ''}`;
       const lastFetch = (state.cacheTimestamps && state.cacheTimestamps[cacheKey]) || 0;
-      if (Date.now() - lastFetch > 15000) {
+      if (Date.now() - lastFetch > viewerStaleMs(3000, 15000)) {
+        loadMenuData(false);
+      }
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && state.currentMenu && !state.saving) {
+      const cacheKey = `${state.currentMenu.key}_${state.filters.month}_${state.filters.year}_${state.filters.date}_${state.filters.pageType}_${state.filters.scope || ''}`;
+      const lastFetch = (state.cacheTimestamps && state.cacheTimestamps[cacheKey]) || 0;
+      if (Date.now() - lastFetch > viewerStaleMs(3000, 15000)) {
         loadMenuData(false);
       }
     }
@@ -14158,11 +14176,11 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.visibilityState === 'visible' && state.currentMenu && !state.saving) {
       const cacheKey = `${state.currentMenu.key}_${state.filters.month}_${state.filters.year}_${state.filters.date}_${state.filters.pageType}_${state.filters.scope || ''}`;
       const lastFetch = (state.cacheTimestamps && state.cacheTimestamps[cacheKey]) || 0;
-      if (Date.now() - lastFetch > 25000) {
+      if (Date.now() - lastFetch > viewerStaleMs(5000, 25000)) {
         loadMenuData(false);
       }
     }
-  }, 25000);
+  }, 5000);
 });
 
 // Ad Accounts & Pages Manager Functions

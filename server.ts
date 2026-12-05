@@ -1217,7 +1217,11 @@ async function ensureVercelReady(): Promise<void> {
     }
   } catch (_) {}
   const now = Date.now();
-  if (vercelHydratedAt && now - vercelHydratedAt < 5 * 60 * 1000) return;
+  // Viewer instant-update fix (2026-12-05): was 5 minutes — a Viewer hitting
+  // a different warm instance than the Admin's write could see stale data
+  // for up to 5 min. 30s bounds cross-instance staleness; the sync is a
+  // non-destructive merge, so running it more often changes nothing else.
+  if (vercelHydratedAt && now - vercelHydratedAt < 30 * 1000) return;
   if (vercelHydrationPromise) {
     await vercelHydrationPromise;
     return;
@@ -1744,9 +1748,10 @@ async function readRows(name: string, headers: string[]): Promise<any[]> {
   const cleanName = name.trim();
   const lowerName = cleanName.toLowerCase().replace(/[-_ ]/g, '_');
 
-  // Check 15s in-memory TTL cache to eliminate redundant requests and prevent quota limits
+  // Check 5s in-memory TTL cache to eliminate redundant requests and prevent quota limits
+  // (was 15s; shortened 2026-12-05 so a Viewer read never sits on stale sheet data)
   const cached = sheetReadCache.get(cleanName);
-  if (cached && Date.now() - cached.timestamp < 15000) {
+  if (cached && Date.now() - cached.timestamp < 5000) {
     return cached.data;
   }
 
@@ -7291,6 +7296,9 @@ app.all('/api/sheets-sync', async (req, res) => {
 });
 
 app.all('/api/rpc', async (req, res) => {
+  // Viewer instant-update fix (2026-12-05): RPC responses must never be
+  // served stale from a browser/proxy cache — always fetch fresh data.
+  res.setHeader('Cache-Control', 'no-store');
   try {
     // On Vercel: hydrate from the live sheet (and retry queued writes) before
     // dispatching, so reads never serve an empty or stale in-memory store.
