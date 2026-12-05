@@ -14149,14 +14149,15 @@ document.addEventListener('DOMContentLoaded', () => {
   // Viewer instant-update fix (2026-12-05): the Viewer used to lag 10-30s
   // behind Admin entries because it only refetched every 25s (and on focus
   // only when >15s stale). Viewer now refetches when >5s stale (checked
-  // every 5s) and almost immediately on focus / tab-visible. Admin
-  // thresholds are unchanged (15s focus / 25s interval).
+  // every 5s) and almost immediately on focus / tab-visible. Admin got the
+  // same fast thresholds at the user's request (2026-12-05) — both roles now
+  // refetch when >5s stale and almost immediately on focus / tab-visible.
   const viewerStaleMs = (focusMs, intervalMs) => (state.userRole === 'viewer' ? focusMs : intervalMs);
   window.addEventListener('focus', () => {
     if (state.currentMenu) {
       const cacheKey = `${state.currentMenu.key}_${state.filters.month}_${state.filters.year}_${state.filters.date}_${state.filters.pageType}_${state.filters.scope || ''}`;
       const lastFetch = (state.cacheTimestamps && state.cacheTimestamps[cacheKey]) || 0;
-      if (Date.now() - lastFetch > viewerStaleMs(3000, 15000)) {
+      if (Date.now() - lastFetch > viewerStaleMs(3000, 3000)) {
         loadMenuData(false);
       }
     }
@@ -14166,7 +14167,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.visibilityState === 'visible' && state.currentMenu && !state.saving) {
       const cacheKey = `${state.currentMenu.key}_${state.filters.month}_${state.filters.year}_${state.filters.date}_${state.filters.pageType}_${state.filters.scope || ''}`;
       const lastFetch = (state.cacheTimestamps && state.cacheTimestamps[cacheKey]) || 0;
-      if (Date.now() - lastFetch > viewerStaleMs(3000, 15000)) {
+      if (Date.now() - lastFetch > viewerStaleMs(3000, 3000)) {
         loadMenuData(false);
       }
     }
@@ -14176,7 +14177,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (document.visibilityState === 'visible' && state.currentMenu && !state.saving) {
       const cacheKey = `${state.currentMenu.key}_${state.filters.month}_${state.filters.year}_${state.filters.date}_${state.filters.pageType}_${state.filters.scope || ''}`;
       const lastFetch = (state.cacheTimestamps && state.cacheTimestamps[cacheKey]) || 0;
-      if (Date.now() - lastFetch > viewerStaleMs(5000, 25000)) {
+      if (Date.now() - lastFetch > viewerStaleMs(5000, 5000)) {
         loadMenuData(false);
       }
     }
