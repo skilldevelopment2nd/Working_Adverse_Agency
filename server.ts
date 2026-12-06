@@ -2766,6 +2766,36 @@ async function executeServerSyncTask(task: Omit<ServerSyncTask, 'id' | 'retries'
     } catch (_) { /* on guard failure, still run the task */ }
   }
 
+  // Idempotent payment append (2026-12-06 fix): payments carry no Record ID
+  // in the sheet, so a QUEUED append that retries after the row already
+  // reached the sheet (e.g. via a manual full sync) would duplicate it —
+  // the 06-Dec-2026 Bkash 50,000 row landed 3 times this way. Count
+  // content-matching rows in the sheet vs server memory: if the sheet
+  // already holds at least as many copies as memory, the append is done.
+  // Count-based, so a genuinely repeated identical payment still appends
+  // while the sheet holds fewer copies than memory. Queued tasks only
+  // (they carry an id): the immediate write-through runs before the new
+  // row joins memory, so it must never be skipped by this guard.
+  if (action === 'append' && task.id && name.toLowerCase().startsWith('payments') && SHEET_ID) {
+    try {
+      const gv = await fetchSheetCsvGviz(SHEET_ID, name);
+      if (gv) {
+        const sheetCount = gv.rows.filter(r => paymentContentRowMatches(r, gv.headers, row)).length;
+        const memCount = (memoryStore.payments || []).filter((p: any) => {
+          if (!p) return false;
+          if (!sameYMD(p.Date, row.Date)) return false;
+          if (Math.abs(extractPaidAmount(p) - extractPaidAmount(row)) >= 0.01) return false;
+          if (String(p['Payment Method'] || '').trim().toLowerCase() !== String(row['Payment Method'] || '').trim().toLowerCase()) return false;
+          if (String(p.Month || '').trim().toLowerCase() !== String(row.Month || '').trim().toLowerCase()) return false;
+          if (String(p.Year || '').trim() !== String(row.Year || '').trim()) return false;
+          if (String(row.Note || '').trim() && String(p.Note || '').trim() !== String(row.Note).trim()) return false;
+          return true;
+        }).length;
+        if (memCount > 0 && sheetCount >= memCount) return;
+      }
+    } catch (_) { /* on guard failure, still run the task */ }
+  }
+
   // Queued tasks captured before a row number was known (e.g. a fresh record's first
   // edit) adopt the known sheet row for their Record ID, same as updateRowAt/deleteRowAt.
   let effectiveRowNo = (typeof rowNo === 'number' && rowNo > 1) ? rowNo : undefined;
